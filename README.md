@@ -119,3 +119,7 @@ On an Apple M4 Max with LLM 0.38 and fermion-research 0.3.46, we measured the fo
 | --- | ---: | ---: |
 | `fermion generate neutrino-2` | 0.965 s | 1.060 s |
 | `llm -m fermion` | 1.087 s | 1.203 s |
+
+## License
+
+[MIT](LICENSE)

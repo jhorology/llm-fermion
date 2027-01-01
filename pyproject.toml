@@ -1,11 +1,13 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-fermion"
 version = "0.2.0"
 description = "Run Neutrino-2 locally with a fresh Fermion process for each LLM prompt"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = ["llm>=0.38"]
 
