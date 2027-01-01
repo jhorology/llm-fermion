@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-fermion"
-version = "0.1.0"
+version = "0.2.0"
 description = "Run Neutrino-2 locally with a fresh Fermion process for each LLM prompt"
 requires-python = ">=3.10"
 dependencies = ["llm>=0.38"]
