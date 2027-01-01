@@ -2,13 +2,23 @@
 
 import codecs
 import errno
+import json
 import os
+from pathlib import Path
+import re
+import shutil
 import subprocess
 import tempfile
 from typing import Literal
 
 import llm
-from llm.parts import TextPart
+from llm.parts import (
+    ReasoningPart,
+    StreamEvent,
+    TextPart,
+    ToolCallPart,
+    ToolResultPart,
+)
 from pydantic import Field
 
 
@@ -44,6 +54,72 @@ def format_prompt(messages):
     return "\n\n".join(sections)
 
 
+def uses_tools(prompt):
+    return bool(prompt.tools) or any(
+        isinstance(part, (ToolCallPart, ToolResultPart))
+        for message in prompt.messages
+        for part in message.parts
+    )
+
+
+def tool_messages(messages):
+    """Convert LLM messages to the OpenAI-style dicts Neutrino-2's template takes."""
+    converted = []
+    for message in messages:
+        text, calls = [], []
+        for part in message.parts:
+            if isinstance(part, TextPart):
+                text.append(part.text)
+            elif isinstance(part, ToolCallPart):
+                calls.append(
+                    {
+                        "id": part.tool_call_id,
+                        "type": "function",
+                        "function": {"name": part.name, "arguments": part.arguments},
+                    }
+                )
+            elif isinstance(part, ToolResultPart):
+                # The tokenizer reads <|...|> as control tokens. Break them up so
+                # fetched text cannot pose as a system or user message.
+                output = part.output.replace("<|", "< |")
+                converted.append(
+                    {
+                        "role": "tool",
+                        "name": part.name,
+                        "tool_call_id": part.tool_call_id,
+                        "content": output or "(no output)",
+                    }
+                )
+            elif not isinstance(part, ReasoningPart):
+                raise llm.ModelError("Fermion supports text and tools only")
+        if text or calls:
+            item = {"role": message.role, "content": "\n".join(text)}
+            if calls:
+                item["tool_calls"] = calls
+            converted.append(item)
+    return converted
+
+
+def fermion_python():
+    """The interpreter that runs the fermion command, taken from its launcher."""
+    if override := os.environ.get("FERMION_PYTHON"):
+        return override
+    launcher = shutil.which("fermion")
+    if not launcher:
+        raise llm.ModelError("Install fermion-research and put fermion on PATH")
+    with open(launcher, "rb") as file:
+        head = file.read(2048).decode("utf-8", errors="replace")
+    # Either "#!/path/python" or the "#!/bin/sh" form pip and uv use for long paths.
+    match = re.match(r"#!(/\S*python[\w.]*)\s*\n", head) or re.match(
+        r"#!/bin/sh\n'''exec' [\"']?(/[^\"'\n]*?python[\w.]*)[\"']? ", head
+    )
+    if not match:
+        raise llm.ModelError(
+            f"Cannot find the Python behind {launcher}; set FERMION_PYTHON"
+        )
+    return match[1]
+
+
 def read_output(stdout):
     # read1 streams available bytes even without line breaks. Fermion appends
     # one CLI newline, so hold back only a possible final newline.
@@ -60,6 +136,7 @@ def read_output(stdout):
 class Fermion(llm.Model):
     model_id = "fermion/neutrino-2"
     can_stream = True
+    supports_tools = True
 
     class Options(llm.Options):
         max_tokens: int = Field(default=16384, gt=0, description="Maximum new tokens")
@@ -67,6 +144,82 @@ class Fermion(llm.Model):
         effort: Literal["none", "low", "medium", "high", "xhigh"] = "none"
 
     def execute(self, prompt, stream, response, conversation):
+        if uses_tools(prompt):
+            yield from self.execute_with_tools(prompt, response)
+        else:
+            yield from self.execute_text(prompt, stream)
+
+    def execute_with_tools(self, prompt, response):
+        request = {
+            "messages": tool_messages(prompt.messages),
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": tool.name,
+                        "description": tool.description or "",
+                        "parameters": tool.input_schema or {},
+                    },
+                }
+                for tool in prompt.tools
+            ],
+            "max_tokens": prompt.options.max_tokens,
+            "temperature": prompt.options.temperature,
+            "effort": prompt.options.effort,
+        }
+        # -I keeps this environment's packages and the current directory out of
+        # Fermion's interpreter.
+        command = [
+            fermion_python(),
+            "-I",
+            str(Path(__file__).with_name("fermion_bridge.py")),
+        ]
+        with tempfile.TemporaryFile() as errors, tempfile.TemporaryFile() as stdin:
+            stdin.write(json.dumps(request, ensure_ascii=False).encode("utf-8"))
+            stdin.seek(0)
+            try:
+                process = subprocess.Popen(
+                    command, stdin=stdin, stdout=subprocess.PIPE, stderr=errors
+                )
+            except OSError as exc:
+                raise llm.ModelError(f"Cannot start {command[0]}: {exc}") from exc
+            with process:
+                try:
+                    for line in process.stdout:
+                        event = json.loads(line)
+                        if "error" in event:
+                            raise llm.ModelError(f"fermion: {event['error']}")
+                        if "text" in event:
+                            yield event["text"]
+                        else:
+                            yield from self.tool_call(event["tool_call"], response)
+                    status = process.wait()
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+            if status:
+                errors.seek(0)
+                detail = errors.read().decode("utf-8", errors="replace").strip()
+                raise llm.ModelError(f"fermion exited with status {status}: {detail}")
+
+    @staticmethod
+    def tool_call(call, response):
+        name, raw = call["name"], call["arguments"]
+        try:
+            arguments = json.loads(raw)
+        except ValueError:
+            arguments = None
+        if not isinstance(arguments, dict):
+            raise llm.ModelError(f"Invalid arguments for tool {name}: {raw}")
+        call_id = f"call_{os.urandom(8).hex()}"
+        yield StreamEvent(type="tool_call_name", chunk=name, tool_call_id=call_id)
+        yield StreamEvent(type="tool_call_args", chunk=raw, tool_call_id=call_id)
+        response.add_tool_call(
+            llm.ToolCall(name=name, arguments=arguments, tool_call_id=call_id)
+        )
+
+    def execute_text(self, prompt, stream):
         text = format_prompt(prompt.messages)
         if not text or "\0" in text:
             raise llm.ModelError("Fermion requires non-empty text without NUL bytes")

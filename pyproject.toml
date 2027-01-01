@@ -13,4 +13,4 @@ dependencies = ["llm>=0.38"]
 fermion = "llm_fermion"
 
 [tool.setuptools]
-py-modules = ["llm_fermion"]
+py-modules = ["llm_fermion", "fermion_bridge"]

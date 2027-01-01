@@ -56,6 +56,22 @@ The `-c` flag continues the most recently saved conversation. For an
 interactive session, run `llm chat -m fermion`. Each turn starts a new process
 and sends the history again, so longer conversations take more time to process.
 
+### Use tools
+
+```sh
+llm -m fermion -o effort low -T llm_time --td 'What time is it?'
+```
+
+Use `-o effort low` or higher with tools. At the default `none`, Neutrino-2
+sometimes announces a tool call and then stops without making it.
+
+Tools use Neutrino-2's own tool-call format. `fermion generate` cannot declare
+tools, so these prompts run `fermion_bridge.py` with the Python interpreter
+behind your `fermion` command. The bridge imports Fermion internals (written
+against fermion-research 0.3.46) and may need changes after a Fermion update.
+Prompts without tools still use `fermion generate`. Each step of a tool loop
+loads the model again. If the interpreter is not found, set `FERMION_PYTHON`.
+
 ### Adjust generation
 
 ```sh
@@ -75,7 +91,7 @@ Responses stream by default. Use `--no-stream` to print the complete answer at o
 
 - LLM normally saves prompts and responses locally. Use `-n` to skip logging for one request.
 - Fermion receives the prompt as a command-line argument. It may appear in process listings even with `-n`. Split large inputs if they exceed your operating system’s argument size limit.
-- The plugin supports text only. Since `fermion generate` takes a single prompt, the plugin combines system instructions (`-s`), conversation history, and the current request into one string. The model may treat system instructions as ordinary user text.
+- The plugin supports text and tools, not attachments. In prompts without tools, since `fermion generate` takes a single prompt, the plugin combines system instructions (`-s`), conversation history, and the current request into one string. The model may treat system instructions as ordinary user text.
 
 ## Development
 
