@@ -120,6 +120,21 @@ On an Apple M4 Max with LLM 0.38 and fermion-research 0.3.46, we measured the fo
 | `fermion generate neutrino-2` | 0.965 s | 1.060 s |
 | `llm -m fermion` | 1.087 s | 1.203 s |
 
+#### Cold start
+
+The first run after a reboot also has to read the 4.84 GB weights file from
+disk. On the same machine, with none of the weights in the page cache, we
+measured one cold run and then the median of five warm runs.
+
+| `fermion generate neutrino-2` | First output | Total |
+| --- | ---: | ---: |
+| First run after reboot | 2.644 s | 2.736 s |
+| Warm, same session | 0.940 s | 1.029 s |
+
+The cold figures come from a single run, since the weights stay cached
+afterwards. `benchmark.py` does not measure this case because it warms up first.
+We did not measure a cold `llm -m fermion` run.
+
 ## License
 
 [MIT](LICENSE)
